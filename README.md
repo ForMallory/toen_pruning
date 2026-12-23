@@ -8,7 +8,7 @@
 2. Kaggle Notebook 打开 GPU，挂载 Houston2013。如果从 GitHub 克隆，打开 Internet。把下面的地址换成自己的仓库地址。
 
 ```python
-!git clone https://github.com/YOUR_NAME/YOUR_REPO.git /kaggle/working/houston-cropr
+!git clone https://github.com/ForMallory/toen_pruning.git /kaggle/working/houston-cropr
 %cd /kaggle/working/houston-cropr
 !python train.py --device cuda --epochs 2
 ```
