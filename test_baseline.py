@@ -38,6 +38,23 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(tuple(logits.shape), (2, 15))
         self.assertEqual(aux, [])
 
+    def test_original_positions(self):
+        model = HoustonCropr(keeps=(65, 17)).eval()
+        h, l = torch.randn(2, 144, 11, 11), torch.randn(2, 1, 11, 11)
+        with torch.no_grad():
+            reference, _ = model(h, l)
+            actual, _, pos = model(h, l, return_positions=True)
+        torch.testing.assert_close(reference, actual)
+        self.assertEqual([p.size(1) for p in pos], [121, 65, 17])
+        for batch in range(2):
+            previous = set(range(121))
+            for p in pos:
+                ids = p[batch].tolist()
+                self.assertEqual(ids[0], 60)
+                self.assertEqual(len(set(ids)), len(ids))
+                self.assertTrue(set(ids) <= previous)
+                previous = set(ids)
+
 
 if __name__ == "__main__":
     unittest.main()

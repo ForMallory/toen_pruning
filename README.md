@@ -37,6 +37,22 @@
 - 每个 Cropr 用单个可学习查询与停止梯度的特征做点积。训练时按缩放后的分数做 softmax 加权聚合，再经过残差 MLP 和辅助头。主路径从原特征选取 token，允许分类损失反传。推理跳过辅助头。
 - 训练 loss 为中心分类交叉熵加两个辅助交叉熵的均值。AdamW 初始学习率 0.0005，余弦退火。测试 loss 仅为主头交叉熵，按样本数求均值。
 
+## 剪枝对比图
+
+最后一轮测试结束后，脚本会在本次输出目录的 comparisons 文件夹生成 class_01.png 到 class_15.png。每类按测试集行列顺序取中间一个样本。坐标从 0 开始，类别编号从 1 开始。
+
+左、中、右分别显示原始窗口和两次剪枝后的保留位置。上行为 HSI 第 60、40、20 波段合成图，下行为 LiDAR 灰度图，使用各自窗口的 2% 至 98% 分位拉伸，三列共用同一显示范围。灰蓝色表示被移除的 token，绿色框为中心像素。两种模态融合后统一剪枝，图中展示的是空间位置掩码，不能据此判断分类精度变化。
+
+Kaggle 中可在训练后新建单元格显示最近一次结果。修改文件名末尾的类别编号即可切换样本。
+
+```python
+from pathlib import Path
+from IPython.display import Image, display
+
+run = sorted(Path("/kaggle/working/cropr").glob("*/comparisons"))[-1]
+display(Image(filename=str(run / "class_08.png")))
+```
+
 ## 输出与复核
 
 每次启动创建独立目录 /kaggle/working/cropr/时间戳/，本地默认 runs/时间戳/。可用 --output 修改父目录。

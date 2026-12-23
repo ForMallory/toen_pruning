@@ -13,7 +13,7 @@ class Cropr(nn.Module):
                                  nn.GELU(), nn.Linear(4 * dim, dim))
         self.head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, classes))
 
-    def forward(self, x):
+    def forward(self, x, return_indices=False):
         features = x.detach()
         scores = features @ self.query
         aux = None
@@ -24,7 +24,10 @@ class Cropr(nn.Module):
         indices = scores[:, 1:].topk(self.keep - 1, dim=1).indices + 1
         # Gather from the original tensor so main loss gradients reach both stems.
         selected = x.gather(1, indices.unsqueeze(-1).expand(-1, -1, x.size(-1)))
-        return torch.cat((x[:, :1], selected), dim=1), aux
+        kept = torch.cat((x[:, :1], selected), dim=1)
+        if return_indices:
+            return kept, aux, indices
+        return kept, aux
 
 
 def stem(channels, width):
@@ -51,16 +54,28 @@ class HoustonCropr(nn.Module):
         self.routers = nn.ModuleList([Cropr(dim, k, classes) for k in keeps])
         self.head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, classes))
 
-    def forward(self, hsi, lidar):
+    def forward(self, hsi, lidar, return_positions=False):
         fused = self.fuse(torch.cat([self.hsi(hsi), self.lidar(lidar)], dim=1))
         x = fused.flatten(2).transpose(1, 2) + self.pos
         mid = x.size(1) // 2
         x = torch.cat([x[:, mid:mid+1], x[:, :mid], x[:, mid+1:]], dim=1)
         auxiliary = []
+        if return_positions:
+            ids = torch.arange(x.size(1), device=x.device)
+            ids = torch.cat([ids[mid:mid+1], ids[:mid], ids[mid+1:]])
+            positions = [ids.expand(x.size(0), -1)]
         for i, block in enumerate(self.blocks):
             x = block(x)
             if i < len(self.routers):
-                x, logits = self.routers[i](x)
+                if return_positions:
+                    x, logits, indices = self.routers[i](x, return_indices=True)
+                    prev = positions[-1]
+                    positions.append(torch.cat([prev[:, :1], prev.gather(1, indices)], 1))
+                else:
+                    x, logits = self.routers[i](x)
                 if logits is not None:
                     auxiliary.append(logits)
-        return self.head(x[:, 0]), auxiliary
+        predictions = self.head(x[:, 0])
+        if return_positions:
+            return predictions, auxiliary, positions
+        return predictions, auxiliary

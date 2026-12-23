@@ -104,6 +104,8 @@ def main():
                        out / "last.tmp")
             (out / "last.tmp").replace(out / "last.pt")
     np.savetxt(out / "confusion_matrix.csv", cm.numpy(), fmt="%d", delimiter=",")
+    from visualize import save_comparisons
+    save_comparisons(model, test, device, out)
 
 
 if __name__ == "__main__":
