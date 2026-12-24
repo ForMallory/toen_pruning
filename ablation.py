@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmark import benchmark
-from houston import datasets
+from houston import ablation_data
 from train import fit, make_parser, parse_args
 
 
@@ -36,7 +36,17 @@ def main():
     parser.add_argument("--experiment", choices=["all", *EXPERIMENTS], default="all")
     args = parse_args(parser)
     root = Path(args.output) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    train, test = datasets(args.data)
+    (inner, val), (train, test) = ablation_data(args.data, args.seed)
+    root.mkdir(parents=True)
+    print(f"Shared split: train={len(train)}, test={len(test)}, inner={len(inner)}, val={len(val)}")
+    with (root / "split.csv").open("w", newline="", encoding="utf8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["row", "col", "label", "split", "inner_split"])
+        for data, outer, phase in [(inner, "train", "train"), (val, "train", "validation"),
+                                   (test, "test", "")]:
+            writer.writerows((r, c, label+1, outer, phase)
+                             for (r, c), label in zip(data.coords, data.targets))
+    results = []
     reference = None
     for name, keeps in EXPERIMENTS.items():
         if args.experiment not in ("all", name):
@@ -45,7 +55,12 @@ def main():
         cfg.keeps, cfg.experiment = keeps, name
         out = root / name
         print(f"\n=== {name} ===", flush=True)
-        model, pred, scores = fit(cfg, train, test, out, record_predictions=True)
+        cfg.split = "stratified_80_20"
+        _, _, selection = fit(cfg, inner, val, out / "selection", selection=True)
+        cfg.best_epoch = selection["best_epoch"]
+        print(f"{name} | Best validation epoch: {cfg.best_epoch}, OA: {selection['val_OA']:.2f}%")
+        model, pred, scores = fit(cfg, train, test, out, record_predictions=True,
+                                  selected_epoch=cfg.best_epoch)
         stats = benchmark(model, test, args.batch_size)
         del model
         if name == "A0":
@@ -55,7 +70,8 @@ def main():
             outcomes = compare(test, reference, pred, out)
         row = dict(experiment=name, keep1=keeps[0], keep2=keeps[1],
                    pruning_pct=100*(121-keeps[1])/121, epochs=args.epochs, seed=args.seed,
-                   **scores, **stats, **outcomes)
+                   train_n=len(train), test_n=len(test), **selection, **scores, **stats, **outcomes)
+        results.append(row)
         path = root / "summary.csv"
         first = not path.exists()
         with path.open("a", newline="", encoding="utf8") as f:
@@ -65,6 +81,10 @@ def main():
             writer.writerow(row)
         print(f"{name}: {stats['MFLOPs']:.2f} MFLOPs, {stats['samples_per_s']:.1f} samples/s",
               flush=True)
+    print("\nGroup  Best_epoch  Val_OA   Test_OA  Test_AA  Kappa    Test_loss")
+    for r in results:
+        print(f"{r['experiment']:5} {r['best_epoch']:10}  {r['val_OA']:6.2f}%  {r['OA']:6.2f}%  "
+              f"{r['AA']:6.2f}%  {r['kappa']:.5f}  {r['test_loss']:.5f}")
     from plot_results import plot
     plot(root / "summary.csv")
     print(f"Summary: {root.resolve()}", flush=True)

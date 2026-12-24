@@ -78,7 +78,12 @@ def parse_args(parser):
     return args
 
 
-def fit(args, train, test, out, record_predictions=False):
+def fit(args, train, test, out, record_predictions=False, *, selection=False, selected_epoch=None):
+    if selected_epoch is not None and not 1 <= selected_epoch <= args.epochs:
+        raise ValueError("Selected epoch outside training schedule")
+    split = "validation" if selection else "test"
+    chosen = selected_epoch or args.epochs
+    best_key = None
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -90,30 +95,48 @@ def fit(args, train, test, out, record_predictions=False):
     model = HoustonCropr(keeps=args.keeps).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs, eta_min=args.lr * 0.02)
-    out.mkdir(parents=True)
-    print(f"{device} | train={len(train)} test={len(test)} | tokens=121 -> {args.keeps[0]} -> {args.keeps[1]}")
+    out.mkdir(parents=True, exist_ok=selected_epoch is not None)
+    print(f"{device} | train={len(train)} {split}={len(test)} | tokens=121 -> {args.keeps[0]} -> {args.keeps[1]}")
     print(f"Results: {out.resolve()}", flush=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2), encoding="utf8")
     with (out / "metrics.csv").open("w", newline="", encoding="utf8") as f:
         writer = csv.writer(f)
-        writer.writerow(["epoch", "train_loss", "test_loss", "OA", "AA", "kappa", "lr", "seconds"])
+        writer.writerow(["epoch", "train_loss", f"{split}_loss", "OA", "AA", "kappa", "lr", "seconds"])
         for i in range(1, args.epochs + 1):
             start = time.perf_counter()
             lr = optimizer.param_groups[0]["lr"]
             train_loss, _ = epoch(model, train_loader, device, optimizer)
-            predictions = [] if record_predictions and i == args.epochs else None
+            predictions = [] if record_predictions and i == chosen else None
             test_loss, cm = epoch(model, test_loader, device, predictions=predictions)
             oa, aa, kappa = metrics(cm)
             elapsed = time.perf_counter() - start
             writer.writerow([i, train_loss, test_loss, oa, aa, kappa, lr, round(elapsed, 3)])
             f.flush()
             print(f"Epoch [{i:03d}/{args.epochs:03d}] Train Loss: {train_loss:.5f} | "
-                  f"Test Loss: {test_loss:.5f} | OA: {oa:.2f}% | AA: {aa:.2f}% | "
+                  f"{split.title()} Loss: {test_loss:.5f} | OA: {oa:.2f}% | AA: {aa:.2f}% | "
                   f"Kappa: {kappa:.5f} | {elapsed:.1f}s", flush=True)
             schedule.step()
+            if selection:
+                key = (-oa, test_loss, i)
+                if best_key is None or key < best_key:
+                    best_key = key
+                continue
+            if i == chosen:
+                saved_cm, saved_pred = cm, predictions
+                scores = dict(train_loss=train_loss, test_loss=test_loss, OA=oa, AA=aa, kappa=kappa)
+                if selected_epoch is not None:
+                    torch.save({"epoch": i, "model": model.state_dict(), "config": vars(args)},
+                               out / "best.tmp")
+                    (out / "best.tmp").replace(out / "best.pt")
             torch.save({"epoch": i, "model": model.state_dict(), "config": vars(args)},
                        out / "last.tmp")
             (out / "last.tmp").replace(out / "last.pt")
+    if selection:
+        loss_epoch = dict(best_epoch=best_key[2], val_OA=-best_key[0], val_loss=best_key[1])
+        return None, None, loss_epoch
+    if selected_epoch is not None and chosen != args.epochs:
+        model.load_state_dict(torch.load(out / "best.pt", map_location="cpu", weights_only=True)["model"])
+    cm, predictions = saved_cm, saved_pred
     np.savetxt(out / "confusion_matrix.csv", cm.numpy(), fmt="%d", delimiter=",")
     if record_predictions:
         assert len(predictions) == len(test)
@@ -123,8 +146,7 @@ def fit(args, train, test, out, record_predictions=False):
     from visualize import save_comparisons
     save_comparisons(model, test, device, out)
     optimizer.zero_grad(set_to_none=True)
-    return model, predictions, dict(train_loss=train_loss, test_loss=test_loss,
-                                    OA=oa, AA=aa, kappa=kappa)
+    return model, predictions, scores
 
 
 def main():

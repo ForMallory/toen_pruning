@@ -76,7 +76,23 @@ class Patches(Dataset):
         return x, int(self.targets[i])
 
 
-def datasets(root, patch=11):
+def stratified_holdout(labels, fraction, rng):
+    """Allocate an exact rounded holdout size using largest remainders."""
+    classes, counts = np.unique(labels[labels > 0], return_counts=True)
+    quota = counts * fraction
+    sizes = np.floor(quota).astype(int)
+    extra = round(counts.sum() * fraction) - sizes.sum()
+    sizes[np.argsort(sizes - quota, kind="stable")[:extra]] += 1
+    if np.any(sizes < 1) or np.any(sizes >= counts):
+        raise ValueError("Too few samples to represent each class in both splits")
+    holdout = np.zeros_like(labels)
+    for cls, size in zip(classes, sizes):
+        indices = rng.choice(np.flatnonzero(labels == cls), size, replace=False)
+        holdout.flat[indices] = cls
+    return np.where(holdout > 0, 0, labels), holdout
+
+
+def load_scene(root):
     paths = locate(root)
     tr, ts, h, l = (read_mat(paths[k]) for k in ("trlabel", "tslabel", "hsi", "lidar"))
     if h.shape == (144, *tr.shape):
@@ -88,10 +104,13 @@ def datasets(root, patch=11):
     if np.any((tr > 0) & (ts > 0)):
         raise ValueError("Training and test centers overlap")
     print(f"Data: {paths['hsi'].parent} HSI={h.shape} LiDAR={l.shape}", flush=True)
-    image = np.concatenate([h, l[..., None]], axis=2).astype(np.float32)
-    train = image[tr > 0]
+    return np.concatenate([h, l[..., None]], axis=2).astype(np.float32), tr, ts
+
+
+def make_pair(raw, tr, ts, patch):
+    train = raw[tr > 0]
     mean, std = train.mean(0), train.std(0).clip(min=1e-6)
-    image -= mean
+    image = raw - mean
     image /= std
     if not np.isfinite(image).all():
         raise ValueError("Non-finite data")
@@ -99,3 +118,16 @@ def datasets(root, patch=11):
     padded = np.pad(image.transpose(2, 0, 1), ((0, 0), (p, p), (p, p)), mode="reflect")
     tensor = torch.from_numpy(np.ascontiguousarray(padded))
     return Patches(tensor, tr, patch, True), Patches(tensor, ts, patch, False)
+
+
+def datasets(root, patch=11):
+    return make_pair(*load_scene(root), patch)
+
+
+def ablation_data(root, seed, patch=11):
+    raw, tr, ts = load_scene(root)
+    rng = np.random.default_rng(seed)
+    train, test = stratified_holdout(np.maximum(tr, ts), 0.20, rng)
+    inner, val = stratified_holdout(train, 0.10, rng)
+    # Fit normalization independently on each phase's training centers.
+    return make_pair(raw, inner, val, patch), make_pair(raw, train, test, patch)
