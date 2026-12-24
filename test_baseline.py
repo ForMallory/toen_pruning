@@ -5,6 +5,48 @@ from train import metrics
 
 
 class BaselineTests(unittest.TestCase):
+    def test_stratified_split(self):
+        import numpy as np
+        from houston import stratified_holdout
+        y = np.repeat(np.arange(16), np.arange(100, 116))
+        a, b = stratified_holdout(y, 0.2, np.random.default_rng(42))
+        self.assertEqual(np.count_nonzero(b), round(0.2*np.count_nonzero(y)))
+        self.assertFalse(np.any((a > 0) & (b > 0)))
+        np.testing.assert_array_equal(a+b, y)
+        np.testing.assert_array_equal(np.unique(b), np.arange(16))
+        np.testing.assert_array_equal(b, stratified_holdout(y, 0.2, np.random.default_rng(42))[1])
+
+    def test_selected_epoch_is_restored(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from train import make_parser, fit
+        from torch.utils.data import TensorDataset
+        args = make_parser().parse_args(["--epochs", "3", "--device", "cpu"])
+        data = TensorDataset(torch.randn(15, 145, 11, 11), torch.arange(15))
+        good = torch.eye(15, dtype=torch.long)
+        bad = good.roll(1, dims=1)
+        def fake_epoch(model, loader, device, optimizer=None, **kwargs):
+            if optimizer is not None:
+                optimizer.step()
+                with torch.no_grad():
+                    model.pos.add_(1)
+                return 0., None
+            return next(values)
+        with TemporaryDirectory() as folder, patch("train.epoch", fake_epoch), patch("visualize.save_comparisons"):
+            root = Path(folder)
+            values = iter([(0.5, good), (0.4, good), (0.3, bad)])
+            _, _, selected = fit(args, data, data, root / "selection", selection=True)
+            self.assertEqual(selected["best_epoch"], 2)
+            values = iter([(0.5, good), (0.6, bad), (0.3, good)])
+            model, _, scores = fit(args, data, data, root, selected_epoch=selected["best_epoch"])
+            self.assertEqual(scores["OA"], 0.)
+            best = torch.load(root / "best.pt", weights_only=True)
+            last = torch.load(root / "last.pt", weights_only=True)
+            self.assertEqual((best["epoch"], last["epoch"]), (2, 3))
+            torch.testing.assert_close(model.pos, best["model"]["pos"])
+            torch.testing.assert_close(model.pos + 1, last["model"]["pos"])
+
     def test_ablation_presets(self):
         from ablation import EXPERIMENTS
         from benchmark import estimate_flops

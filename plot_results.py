@@ -16,7 +16,8 @@ def plot(path):
     draw = ImageDraw.Draw(image)
     ink, muted = "#142947", "#526580"
     draw.text((48, 32), "Houston 2013   /   Token pruning", font=font(34, True), fill=ink)
-    draw.text((48, 90), f"Final epoch {rows[0]['epochs']}    |    Seed {rows[0]['seed']}    |    "
+    phase = "Validation-selected epoch" if "best_epoch" in rows[0] else f"Final epoch {rows[0]['epochs']}"
+    draw.text((48, 90), f"{phase}    |    Seed {rows[0]['seed']}    |    "
               f"Batch {rows[0]['bench_batch']}    |    {rows[0]['hardware']}", font=font(21), fill=muted)
     panels = [("OA", "Overall accuracy (%)", "#1767a7"), ("AA", "Average accuracy (%)", "#107968"),
               ("MFLOPs", "Estimated MFLOPs per sample", "#7447ad"),
