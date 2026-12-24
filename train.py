@@ -27,7 +27,7 @@ def metrics(cm):
     return float(oa * 100), float(aa * 100), float((oa - chance) / (1 - chance))
 
 
-def epoch(model, loader, device, optimizer=None, aux_weight=1.0, predictions=None):
+def epoch(model, loader, device, optimizer=None, aux_weight=1.0, predictions=None, smoothing=0.0):
     training = optimizer is not None
     model.train(training)
     total = torch.zeros((), device=device)
@@ -37,10 +37,11 @@ def epoch(model, loader, device, optimizer=None, aux_weight=1.0, predictions=Non
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             logits, aux = model(x[:, :144], x[:, 144:])
-            loss = F.cross_entropy(logits, y)
+            loss = F.cross_entropy(logits, y, label_smoothing=smoothing if training else 0.0)
             if training:
                 if aux:
-                    loss = loss + aux_weight * torch.stack([F.cross_entropy(a, y) for a in aux]).mean()
+                    loss = loss + aux_weight * torch.stack([
+                        F.cross_entropy(a, y, label_smoothing=smoothing) for a in aux]).mean()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
@@ -62,7 +63,7 @@ def make_parser(*, custom_keeps=True):
     parser.add_argument("--output", default="/kaggle/working/cropr" if Path("/kaggle/working").is_dir() else "runs")
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=0.0005)
+    parser.add_argument("--lr", type=float, default=0.0005 if custom_keeps else None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--workers", type=int, default=0)
     if custom_keeps:
@@ -73,6 +74,8 @@ def make_parser(*, custom_keeps=True):
 
 def parse_args(parser):
     args = parser.parse_args()
+    if args.lr is None:
+        args.lr = 0.0003 if getattr(args, "mode", None) == "regularized" else 0.0005
     if min(args.epochs, args.batch_size, args.lr) <= 0 or args.workers < 0:
         parser.error("Use positive epochs, batch size and learning rate, nonnegative workers")
     return args
@@ -137,16 +140,20 @@ def fit(args, train, test, out, record_predictions=False, *, selection=False, se
     if selected_epoch is not None and chosen != args.epochs:
         model.load_state_dict(torch.load(out / "best.pt", map_location="cpu", weights_only=True)["model"])
     cm, predictions = saved_cm, saved_pred
+    save_outputs(model, test, device, out, cm, predictions)
+    optimizer.zero_grad(set_to_none=True)
+    return model, predictions, scores
+
+
+def save_outputs(model, test, device, out, cm, predictions):
     np.savetxt(out / "confusion_matrix.csv", cm.numpy(), fmt="%d", delimiter=",")
-    if record_predictions:
+    if predictions is not None:
         assert len(predictions) == len(test)
         np.savetxt(out / "predictions.csv",
                    np.column_stack((test.coords, test.targets + 1, predictions)),
                    fmt="%d", delimiter=",", header="row,col,true,pred", comments="")
     from visualize import save_comparisons
     save_comparisons(model, test, device, out)
-    optimizer.zero_grad(set_to_none=True)
-    return model, predictions, scores
 
 
 def main():

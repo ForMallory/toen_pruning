@@ -59,6 +59,7 @@ def read_single_v5(path):
 class Patches(Dataset):
     def __init__(self, image, labels, patch, augment):
         self.image, self.patch, self.augment = image, patch, augment
+        self.rotate = False
         self.coords = np.argwhere(labels > 0)
         self.targets = labels[labels > 0].astype(np.int64) - 1
 
@@ -73,6 +74,8 @@ class Patches(Dataset):
                 x = x.flip(1)
             if torch.rand(()) < 0.5:
                 x = x.flip(2)
+            if self.rotate and torch.rand(()) < 0.5:
+                x = x.rot90(1, (1, 2))
         return x, int(self.targets[i])
 
 
@@ -131,3 +134,49 @@ def ablation_data(root, seed, patch=11):
     inner, val = stratified_holdout(train, 0.10, rng)
     # Fit normalization independently on each phase's training centers.
     return make_pair(raw, inner, val, patch), make_pair(raw, train, test, patch)
+
+
+def spatial_holdout(labels, seed, patch=11, fraction=0.15):
+    """Select compact same-class neighborhoods and exclude overlapping fit patches."""
+    rng = np.random.default_rng(seed)
+    coords = np.argwhere(labels > 0)
+    y = labels[tuple(coords.T)]
+    # Two square patches intersect iff their Chebyshev distance is < patch.
+    near = np.abs(np.subtract.outer(coords[:, 0], coords[:, 0])) < patch
+    near &= np.abs(np.subtract.outer(coords[:, 1], coords[:, 1])) < patch
+    valid = np.zeros(len(y), bool)
+    excluded = valid.copy()
+    classes, counts = np.unique(y, return_counts=True)
+    sizes = np.floor(counts * fraction).astype(int)
+    extra = round(len(y)*fraction) - sizes.sum()
+    sizes[np.argsort(sizes - counts*fraction, kind="stable")[:extra]] += 1
+    for cls, size in zip(classes, sizes):
+        ids = np.flatnonzero(y == cls)
+        if not 0 < size < len(ids):
+            raise ValueError(f"Insufficient centers for class {cls}")
+        xy = coords[ids]
+        # Explore every anchor. Prefer regions that sacrifice fewer training centers.
+        dist = ((xy[:, None] - xy[None, :])**2).sum(-1)
+        candidates = ids[dist.argsort(axis=1, kind="stable")[:, :size]]
+        def cost(group):
+            return np.count_nonzero(near[group].any(0) & ~excluded) - np.count_nonzero(~excluded[group])
+        chosen = min(rng.permutation(candidates), key=cost)
+        valid[chosen] = True
+        excluded |= near[chosen].any(0)
+    if not np.array_equal(np.unique(y[~excluded]), classes):
+        raise ValueError("Spatial buffer removed an entire class from training")
+
+    def mask(index):
+        result = np.zeros_like(labels)
+        result[tuple(coords[index].T)] = y[index]
+        return result
+    return mask(~excluded), mask(valid), mask(excluded & ~valid)
+
+
+def regularized_data(root, seed, patch=11):
+    raw, tr, ts = load_scene(root)
+    fit, val, gap = spatial_holdout(tr, seed, patch)
+    train, test = make_pair(raw, fit, ts, patch)
+    train.rotate = True
+    return (train, Patches(train.image, val, patch, False), test,
+            Patches(train.image, gap, patch, False))
