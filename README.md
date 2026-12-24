@@ -2,7 +2,44 @@
 
 根据 Bergner 等人 [Token Cropr，CVPR 2025](https://arxiv.org/abs/2412.00965) 第 3 节的分类方法独立实现。可对照[原作者仓库](https://github.com/benbergner/cropr)。本项目使用小型 ViT 从头训练，针对中心像素分类调整了输入、中心位置保留和输出头。未加载原作者权重，未加入特征归因或误剪恢复。
 
-## 三种运行方式
+## 新增独立入口：稀疏标注语义分割
+
+在 Kaggle 挂载原数据并进入项目根目录后单独执行，无需先跑分类或消融实验。
+
+```python
+!python train_segmentation.py --device cuda --epochs 50 --warmup 25 --batch-size 4 --seed 42
+```
+
+本地示例为 `python train_segmentation.py --data ../Houston2013 --epochs 15 --warmup 5`。
+输出在 /kaggle/working/segmentation/时间戳/ 或本地 runs/segmentation/时间戳/。显存紧张可把 --batch-size 改为 2。--remove 是每次剪掉的数量，默认每次删 192 个。--remove 0 关闭四个路由与辅助头，作为完整网格对照。--warmup 按轮数从每次移除 1 个线性增加到目标值，设为 1 可直接用目标值。
+
+### 模型与原论文的关系
+
+依据 [Token Cropr](https://arxiv.org/abs/2412.00965) 第 3.1–3.5、4.2 节独立实现。保留多 Query、停止梯度、逐位置辅助头、推理阶段 Query 求和、逐层裁剪和 Last Layer Fusion。这里采用 HSI + LiDAR 双 CNN、6 层小型 Transformer、64 维、每像素一个 token 和稀疏监督，从头训练。原论文 ADE20K 实验使用不同的预训练骨干和分辨率。没有特征归因或选择性恢复。
+
+- 32×32 输入经融合得到 1,024 个位置。第 1 至 4 块后各有一个 Cropr。训练时每层使用 1,024 个查询，按查询维度汇总原始点积分数做 Top-K。缩放及 softmax 只用于辅助聚合，辅助损失不向主干反传。推理时先把查询相加，跳过辅助聚合及分类头。
+- 目标序列长度为 1,024 → 832 → 640 → 448 → 256。第 5 块处理 256 个 token，LLF 按原位置放回 768 个暂存特征，第 6 块以完整 1,024 个位置进行自注意力。线性头输出 15×32×32。75% 表示暂时跳过部分中间层的 token 比例，不能解释为总算力下降 75%。
+- 输入按固定不重叠网格切分，右侧和下方镜像填充，填充标签忽略。训练时同步翻转图像和训练掩码。仅 TRLabel 的 2,832 个位置用于归一化统计与监督。无标注位置仍提供图像上下文。训练和测试可共享同一图块，属于同场景稀疏监督，不能视为跨区域独立泛化测试。
+- 每轮评估只统计 TSLabel 的 12,197 个位置，OA、AA、mIoU 为百分数，Kappa 为原值。mIoU 由整套测试标签的混淆矩阵计算。训练 loss 为主头交叉熵加四个辅助交叉熵的均值，测试 loss 只有主头。按有效像素数加权。固定轮数训练，使用末轮权重，测试分数不参与选轮。
+
+### 查看结果
+
+metrics.csv 逐轮记录，class_iou.csv 和 confusion_matrix.csv 记录末轮详细指标，last.pt 保存权重。prediction.npy 为原尺寸 1–15 类别编号。prediction.png 为全图模型预测，未标注区域没有真值保障。test_labels.png 和 prediction_test_only.png 使用相同测试掩码和 palette.csv 配色，暗色背景为忽略区。pruning_stage.npy 和 pruning_stage.png 表示 token 首次被剪掉的阶段，0 绿色表示始终保留，1–4 依次为黄、橙、红、紫。所有阶段最终都参与 LLF。
+
+```python
+from pathlib import Path
+from IPython.display import Image, display
+import pandas as pd
+run = sorted(Path("/kaggle/working/segmentation").glob("*/prediction.png"))[-1].parent
+display(pd.read_csv(run / "metrics.csv").tail())
+for name in ["test_labels.png", "prediction_test_only.png", "prediction.png", "pruning_stage.png"]:
+    print(name)
+    display(Image(filename=str(run / name), width=1100))
+```
+
+运行 `python -m unittest -v test_baseline test_segmentation` 检查分类兼容性、掩码、查询合并、LLF 位置与梯度。
+
+## 原有分类与消融的三种运行方式
 
 在 Kaggle 挂载 Houston2013 并进入仓库根目录。下列命令独立运行，选择其中一条即可。
 
