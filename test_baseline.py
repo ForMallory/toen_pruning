@@ -5,6 +5,32 @@ from train import metrics
 
 
 class BaselineTests(unittest.TestCase):
+    def test_early_stopping(self):
+        from regularized import EarlyStopping
+        state = EarlyStopping(2)
+        self.assertEqual(state.update(1, .4, 85), (True, False))
+        self.assertEqual(state.update(2, .4, 86), (True, False))
+        self.assertEqual(state.update(3, .41, 99), (False, False))
+        self.assertEqual(state.update(4, .42, 100), (False, True))
+        self.assertEqual(state.best[2], 2)
+
+    def test_spatial_buffer(self):
+        import numpy as np
+        from houston import spatial_holdout
+        labels = np.zeros((60, 60), dtype=int)
+        for c in (1, 2):
+            for r in (1, 25):
+                labels[r:r+6, 25*c:25*c+6] = c
+        train, val, gap = spatial_holdout(labels, 42)
+        np.testing.assert_array_equal(train+val+gap, labels)
+        self.assertEqual(np.count_nonzero(val), round(.15*144))
+        self.assertGreater(np.count_nonzero(gap), 0)
+        for r, c in np.argwhere(val):
+            self.assertFalse(train[max(0,r-10):r+11, max(0,c-10):c+11].any())
+        for data in (train, val):
+            self.assertEqual(set(np.unique(data)), {0, 1, 2})
+        np.testing.assert_array_equal(spatial_holdout(labels, 42)[1], val)
+
     def test_stratified_split(self):
         import numpy as np
         from houston import stratified_holdout

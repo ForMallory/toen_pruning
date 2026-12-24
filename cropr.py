@@ -38,7 +38,7 @@ def stem(channels, width):
 
 
 class HoustonCropr(nn.Module):
-    def __init__(self, bands=144, classes=15, patch=11, dim=64, keeps=(81, 41)):
+    def __init__(self, bands=144, classes=15, patch=11, dim=64, keeps=(81, 41), dropout=0.1):
         super().__init__()
         n = patch ** 2
         full = tuple(keeps) == (n, n)
@@ -49,7 +49,7 @@ class HoustonCropr(nn.Module):
         self.fuse = nn.Conv2d(dim, dim, 1)
         self.pos = nn.Parameter(torch.randn(1, n, dim) * 0.02)
         self.blocks = nn.ModuleList([
-            nn.TransformerEncoderLayer(dim, 4, dim * 3, dropout=0.1,
+            nn.TransformerEncoderLayer(dim, 4, dim * 3, dropout=dropout,
                                        activation="gelu", batch_first=True, norm_first=True)
             for _ in range(4)])
         self.routers = nn.ModuleList([Cropr(dim, k, classes) for k in keeps])

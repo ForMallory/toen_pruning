@@ -2,7 +2,33 @@
 
 根据 Bergner 等人 [Token Cropr，CVPR 2025](https://arxiv.org/abs/2412.00965) 第 3 节的分类方法独立实现。可对照[原作者仓库](https://github.com/benbergner/cropr)。本项目使用小型 ViT 从头训练，针对中心像素分类调整了输入、中心位置保留和输出头。未加载原作者权重，未加入特征归因或误剪恢复。
 
-## 六组剪枝率消融实验
+## 三种运行方式
+
+在 Kaggle 挂载 Houston2013 并进入仓库根目录。下列命令独立运行，选择其中一条即可。
+
+```python
+# 原始训练划分，六组正则化消融实验（推荐）
+!python ablation.py --mode regularized --device cuda --epochs 100 --patience 15 --seed 42
+
+# 保留原来的随机 80% 训练集模式，不写 --mode 也会运行此模式
+!python ablation.py --mode random80 --device cuda --epochs 50 --seed 42
+
+# 单独训练原始 baseline
+!python train.py --device cuda --epochs 100 --seed 42
+```
+
+两种消融模式都可追加 --experiment A3 只运行一组。默认输出路径为 /kaggle/working/ablations/时间戳/，每组有独立子目录。summary.csv 的 mode 列区分实验模式。
+
+### regularized 模式
+
+- 保留 TSLabel 全部 12,197 个测试中心。仅从 TRLabel 中分层选取约 15% 验证中心。按类别尝试各个中心及其同类近邻形成的空间区域，优先选择额外排除训练中心较少的区域，平局按种子打乱。训练中心与验证中心的切比雪夫距离至少为 11，避免两个 11 × 11 窗口共享像素。只约束训练和验证，原始测试窗口仍可能与其他窗口交叠。
+- 本地数据与种子 42 下，训练 2,144、验证 425、缓冲带 263。缓冲带不用于训练或验证。split.csv 保存坐标，六组共用。第 3 类剩余训练中心较少，解读结果时应结合混淆矩阵。全部模态的标准化参数只从实际训练中心计算。
+- 训练集同步随机翻转与 90° 旋转。Transformer dropout 0.2，AdamW 初始学习率 0.0003，权重衰减 0.05，训练主头和辅助头标签平滑 0.1。A0 没有辅助头。
+- 每组仅训练一次。验证主头交叉熵越低越好，完全相同时选验证 OA 较高的轮次，再同分保留较早轮次。连续 15 轮无改善即早停，最多训练 --epochs 轮。测试指标仅用于记录，不参与选轮。每轮更新 last.pt，验证改善时保存 best.pt。
+- metrics.csv 的 train_loss 是优化目标。train_ce、val_loss、test_loss 均为评估模式、无增强、无平滑的主头交叉熵。OA、AA、kappa 对应测试集。history.png 对比三组交叉熵和 OA，标记最佳轮次和停止轮次。
+- 结束后重载 best.pt 生成 predictions.csv、confusion_matrix.csv、comparisons/ 及性能统计。summary.csv 记录 best_epoch、epochs_run、early_stopped 和最佳模型的测试指标。全套实验还会生成相对 A0 的 vs_A0.csv。不同模式的测试划分不同，成绩不可直接横比。
+
+## 随机 80% 训练集的六组剪枝率消融实验
 
 在 Kaggle 挂载数据、切换至仓库目录后，选择下方命令之一。原始 train.py 仍可独立运行，使用 A3 的模型结构和原始固定划分。消融实验使用下述 80/20 新划分，无需先运行 train.py。
 

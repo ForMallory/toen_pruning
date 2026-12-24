@@ -49,6 +49,49 @@ def plot(path):
     image.save(Path(path).with_name("curves.png"))
 
 
+def plot_history(out, selection):
+    with (out / "metrics.csv").open(encoding="utf8") as f:
+        rows = list(csv.DictReader(f))
+    best, last = selection["best_epoch"], len(rows)
+    reason = "Early stop" if selection["early_stopped"] else "Epoch limit"
+    canvas = Image.new("RGB", (1130, 870), "white")
+    draw = ImageDraw.Draw(canvas)
+    ink = "#172c47"
+    colors = ["#1167ab", "#a33e02", "#00845f"]
+    draw.text((36, 22), f"{out.name}   /   Best epoch {best}     {reason} {last}",
+              font=font(27, True), fill=ink)
+    for j, label in enumerate(["Train (evaluation)", "Validation", "Test"]):
+        draw.text((38+j*280, 74), label, font=font(20, True), fill=colors[j])
+    for panel, (label, fields) in enumerate([
+            ("Main cross-entropy", ["train_ce", "val_loss", "test_loss"]),
+            ("Overall accuracy (%)", ["train_OA", "val_OA", "OA"])]):
+        top = 165 + 365*panel
+        draw.text((38, top-46), label, font=font(21, True), fill=ink)
+        series = [[float(r[k]) for r in rows] for k in fields]
+        low = 0 if not panel else max(0, int(min(map(min, series)))-2)
+        high = max(0.01, max(map(max, series))*1.05) if not panel else 100
+        def xpos(step):
+            return 106 + (step-1)*965/max(1, last-1)
+        for tick in range(6):
+            y = top+245-49*tick
+            draw.line((106, y, 1071, y), fill="#dbe1e9")
+            draw.text((94, y), f"{low+(high-low)*tick/5:.3f}" if not panel else
+                      f"{low+(high-low)*tick/5:.1f}", anchor="rm", font=font(16), fill=ink)
+        for step in sorted({1, last, *(round(1+j*(last-1)/8) for j in range(1, 8))}):
+            draw.text((xpos(step), top+264), str(step), anchor="mm", font=font(16), fill=ink)
+        for step, color in [(last, "#8795a9"), (best, "#a64bb0")]:
+            draw.line((xpos(step), top, xpos(step), top+245), fill=color, width=3)
+        for values, color in zip(series, colors):
+            pts = [(xpos(i), top+245*(high-v)/(high-low)) for i, v in enumerate(values, 1)]
+            if last > 1:
+                draw.line(pts, fill=color, width=3)
+            x, y = pts[best-1]
+            draw.ellipse((x-5, y-5, x+5, y+5), fill=color)
+    draw.text((560, 844), "Epoch    |    Purple: selected by validation loss    |    Gray: last epoch",
+              anchor="mm", font=font(17), fill=ink)
+    canvas.save(out / "history.png")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("summary", type=Path)
