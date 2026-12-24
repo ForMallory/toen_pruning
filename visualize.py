@@ -36,7 +36,8 @@ def render(patch, stages, coord, label, prediction):
     text(32, 39, "Houston 2013   /   Token pruning", 30, bold=True)
     text(1046, 39, f"Class {label}    Prediction {prediction}", 20, accent, True, "rm")
     text(32, 79, f"Test center (row, col)  {tuple(map(int, coord))}      |      {side} x {side} spatial grid", 18, muted)
-    for j, (title, indices) in enumerate(zip(("Input", "Cropr 1", "Cropr 2"), stages)):
+    titles = ("Input", "Block 1", "Block 2") if len(stages[-1]) == side**2 else ("Input", "Cropr 1", "Cropr 2")
+    for j, (title, indices) in enumerate(zip(titles, stages)):
         left = 142 + j * 310
         text(left, 130, title, 22, bold=True)
         text(left + 286, 130, f"{len(indices)} / {side**2}", 19, accent, True, "rm")

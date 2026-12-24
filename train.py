@@ -27,7 +27,7 @@ def metrics(cm):
     return float(oa * 100), float(aa * 100), float((oa - chance) / (1 - chance))
 
 
-def epoch(model, loader, device, optimizer=None, aux_weight=1.0):
+def epoch(model, loader, device, optimizer=None, aux_weight=1.0, predictions=None):
     training = optimizer is not None
     model.train(training)
     total = torch.zeros((), device=device)
@@ -39,13 +39,16 @@ def epoch(model, loader, device, optimizer=None, aux_weight=1.0):
             logits, aux = model(x[:, :144], x[:, 144:])
             loss = F.cross_entropy(logits, y)
             if training:
-                loss = loss + aux_weight * torch.stack([F.cross_entropy(a, y) for a in aux]).mean()
+                if aux:
+                    loss = loss + aux_weight * torch.stack([F.cross_entropy(a, y) for a in aux]).mean()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
                 optimizer.step()
             else:
                 ids = (15 * y + logits.argmax(1)).cpu()
+                if predictions is not None:
+                    predictions.extend((ids % 15 + 1).tolist())
                 cm += torch.bincount(ids, minlength=225).reshape(15, 15)
             total += loss.detach() * y.numel()
     if not torch.isfinite(total):
@@ -53,7 +56,7 @@ def epoch(model, loader, device, optimizer=None, aux_weight=1.0):
     return total.item() / len(loader.dataset), cm
 
 
-def main():
+def make_parser(*, custom_keeps=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default="/kaggle/input")
     parser.add_argument("--output", default="/kaggle/working/cropr" if Path("/kaggle/working").is_dir() else "runs")
@@ -62,16 +65,24 @@ def main():
     parser.add_argument("--lr", type=float, default=0.0005)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--workers", type=int, default=0)
-    parser.add_argument("--keeps", type=int, nargs=2, default=[81, 41])
+    if custom_keeps:
+        parser.add_argument("--keeps", type=int, nargs=2, default=[81, 41])
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    return parser
+
+
+def parse_args(parser):
     args = parser.parse_args()
     if min(args.epochs, args.batch_size, args.lr) <= 0 or args.workers < 0:
         parser.error("Use positive epochs, batch size and learning rate, nonnegative workers")
+    return args
+
+
+def fit(args, train, test, out, record_predictions=False):
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
-    train, test = datasets(args.data)
     options = dict(batch_size=args.batch_size, num_workers=args.workers,
                    pin_memory=device.type == "cuda", persistent_workers=args.workers > 0)
     train_loader = DataLoader(train, shuffle=True, **options)
@@ -79,7 +90,6 @@ def main():
     model = HoustonCropr(keeps=args.keeps).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs, eta_min=args.lr * 0.02)
-    out = Path(args.output) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out.mkdir(parents=True)
     print(f"{device} | train={len(train)} test={len(test)} | tokens=121 -> {args.keeps[0]} -> {args.keeps[1]}")
     print(f"Results: {out.resolve()}", flush=True)
@@ -91,7 +101,8 @@ def main():
             start = time.perf_counter()
             lr = optimizer.param_groups[0]["lr"]
             train_loss, _ = epoch(model, train_loader, device, optimizer)
-            test_loss, cm = epoch(model, test_loader, device)
+            predictions = [] if record_predictions and i == args.epochs else None
+            test_loss, cm = epoch(model, test_loader, device, predictions=predictions)
             oa, aa, kappa = metrics(cm)
             elapsed = time.perf_counter() - start
             writer.writerow([i, train_loss, test_loss, oa, aa, kappa, lr, round(elapsed, 3)])
@@ -104,8 +115,22 @@ def main():
                        out / "last.tmp")
             (out / "last.tmp").replace(out / "last.pt")
     np.savetxt(out / "confusion_matrix.csv", cm.numpy(), fmt="%d", delimiter=",")
+    if record_predictions:
+        assert len(predictions) == len(test)
+        np.savetxt(out / "predictions.csv",
+                   np.column_stack((test.coords, test.targets + 1, predictions)),
+                   fmt="%d", delimiter=",", header="row,col,true,pred", comments="")
     from visualize import save_comparisons
     save_comparisons(model, test, device, out)
+    optimizer.zero_grad(set_to_none=True)
+    return model, predictions, dict(train_loss=train_loss, test_loss=test_loss,
+                                    OA=oa, AA=aa, kappa=kappa)
+
+
+def main():
+    args = parse_args(make_parser())
+    out = Path(args.output) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    fit(args, *datasets(args.data), out)
 
 
 if __name__ == "__main__":

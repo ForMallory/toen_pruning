@@ -41,8 +41,9 @@ class HoustonCropr(nn.Module):
     def __init__(self, bands=144, classes=15, patch=11, dim=64, keeps=(81, 41)):
         super().__init__()
         n = patch ** 2
-        if patch % 2 != 1 or len(keeps) != 2 or not n > keeps[0] > keeps[1] >= 1:
-            raise ValueError("Expected odd patch and patch**2 > keep1 > keep2 >= 1")
+        full = tuple(keeps) == (n, n)
+        if patch % 2 != 1 or len(keeps) != 2 or not (full or n > keeps[0] > keeps[1] >= 1):
+            raise ValueError("Expected odd patch and decreasing positive keeps or two full grids")
         self.hsi = stem(bands, dim // 2)
         self.lidar = stem(1, dim // 2)
         self.fuse = nn.Conv2d(dim, dim, 1)
@@ -53,6 +54,9 @@ class HoustonCropr(nn.Module):
             for _ in range(4)])
         self.routers = nn.ModuleList([Cropr(dim, k, classes) for k in keeps])
         self.head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, classes))
+        # Preserve the original RNG sequence for identical shared weights across all arms.
+        if full:
+            self.routers = nn.ModuleList()
 
     def forward(self, hsi, lidar, return_positions=False):
         fused = self.fuse(torch.cat([self.hsi(hsi), self.lidar(lidar)], dim=1))
@@ -75,6 +79,8 @@ class HoustonCropr(nn.Module):
                     x, logits = self.routers[i](x)
                 if logits is not None:
                     auxiliary.append(logits)
+            elif return_positions and i < 2:
+                positions.append(positions[-1])
         predictions = self.head(x[:, 0])
         if return_positions:
             return predictions, auxiliary, positions
