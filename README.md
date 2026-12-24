@@ -2,6 +2,37 @@
 
 根据 Bergner 等人 [Token Cropr，CVPR 2025](https://arxiv.org/abs/2412.00965) 第 3 节的分类方法独立实现。可对照[原作者仓库](https://github.com/benbergner/cropr)。本项目使用小型 ViT 从头训练，针对中心像素分类调整了输入、中心位置保留和输出头。未加载原作者权重，未加入特征归因或误剪恢复。
 
+## 六组剪枝率消融实验
+
+在 Kaggle 挂载数据、切换至仓库目录后，选择下方命令之一。原始 train.py 仍可独立运行，默认等同于 A3。无需先运行 train.py。
+
+```python
+# 依次训练六组，每组独立训练 100 轮
+!python ablation.py --device cuda --epochs 100 --batch-size 64 --seed 42
+
+# 只运行无剪枝对照，可替换为 A1 到 A5
+!python ablation.py --experiment A0 --device cuda --epochs 100
+```
+
+| 编号 | 输入 → 第一阶段 → 第二阶段 | 累计删除比例 |
+|---|---|---:|
+| A0 | 121 → 121 → 121 | 0% |
+| A1 | 121 → 101 → 81 | 33.06% |
+| A2 | 121 → 91 → 61 | 49.59% |
+| A3 | 121 → 81 → 41 | 66.12% |
+| A4 | 121 → 71 → 21 | 82.64% |
+| A5 | 121 → 61 → 11 | 90.91% |
+
+六组使用同一数据划分，每组重置随机种子、共享层初始权重、优化器和学习率调度。A0 完全移除路由器和辅助损失，图中三列均为完整窗口。A1–A5 使用相同辅助训练机制。A0 与剪枝组的训练损失构成不同，比较时使用测试指标。
+
+消融结果默认保存在 /kaggle/working/ablations/时间戳/，本地为 ablations/时间戳/。可用 --output 更改父目录。
+
+- summary.csv 每完成一组追加一行，包含最后一轮指标与性能统计。curves.png 展示 OA、AA、计算量和吞吐量。可用 `python plot_results.py 路径/summary.csv` 重新绘制。
+- 每组子目录保留 metrics.csv、config.json、last.pt、confusion_matrix.csv、comparisons/ 和最后一轮 predictions.csv。坐标从 0 开始，类别从 1 开始。
+- 全套运行时 A1–A5 子目录另有 vs_A0.csv。only_A0_correct 表示 A0 正确而该组错误。各组分别训练，预测差异只能用于筛选候选样本，不能单凭这一点断定某个 token 被误剪。单组运行时不跨目录匹配 A0。
+- MFLOPs 按单个窗口估算卷积、线性投影、注意力矩阵乘法和查询打分，每次乘加算两次浮点运算。忽略归一化、激活、排序、索引及内存访问。
+- 在同一设备上预热 10 批，重复 5 轮、每轮 20 批，取每批平均耗时的中位数。仅测前向推理，输入已在设备上。batch_ms 为整批毫秒数，samples_per_s 为每秒样本数。peak_gpu_MiB 为推理期间 PyTorch 分配显存峰值，含模型与输入，CPU 留空。
+
 ## Kaggle 运行
 
 1. 把项目根目录中的文件上传至 GitHub，保留文件名。数据无需上传 GitHub。

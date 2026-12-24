@@ -5,6 +5,33 @@ from train import metrics
 
 
 class BaselineTests(unittest.TestCase):
+    def test_ablation_presets(self):
+        from ablation import EXPERIMENTS
+        from benchmark import estimate_flops
+        self.assertEqual(EXPERIMENTS["A3"], (81, 41))
+        self.assertEqual(len(EXPERIMENTS), 6)
+        h, l = torch.randn(2, 144, 11, 11), torch.randn(2, 1, 11, 11)
+        previous = float("inf")
+        torch.manual_seed(42)
+        original = HoustonCropr().state_dict()
+        for name, keeps in EXPERIMENTS.items():
+            with self.subTest(name=name):
+                torch.manual_seed(42)
+                model = HoustonCropr(keeps=keeps)
+                for key, value in model.state_dict().items():
+                    torch.testing.assert_close(value, original[key])
+                self.assertEqual(len(model.routers), 0 if name == "A0" else 2)
+                logits, aux, pos = model(h, l, return_positions=True)
+                self.assertEqual(len(aux), len(model.routers))
+                self.assertEqual([p.size(1) for p in pos], [121, *keeps])
+                self.assertTrue(all((p[:, 0] == 60).all() for p in pos))
+                if name == "A0":
+                    torch.testing.assert_close(pos[0], pos[-1])
+                logits.sum().backward()
+                self.assertIsNotNone(model.hsi[0].weight.grad)
+                self.assertLess(estimate_flops(model), previous)
+                previous = estimate_flops(model)
+
     def test_metrics(self):
         # 8/10 correct, recalls 1 and 1/2, chance = .56
         oa, aa, k = metrics(torch.tensor([[6, 0], [2, 2]]))
