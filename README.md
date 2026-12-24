@@ -4,7 +4,16 @@
 
 ## 六组剪枝率消融实验
 
-在 Kaggle 挂载数据、切换至仓库目录后，选择下方命令之一。原始 train.py 仍可独立运行，默认等同于 A3。无需先运行 train.py。
+在 Kaggle 挂载数据、切换至仓库目录后，选择下方命令之一。原始 train.py 仍可独立运行，使用 A3 的模型结构和原始固定划分。消融实验使用下述 80/20 新划分，无需先运行 train.py。
+
+### 数据划分与最佳轮次
+
+合并 TRLabel 和 TSLabel 中的非背景标注，按类别分层随机划分训练集 80%（12,023 个中心）与测试集 20%（3,006 个中心）。六组共用 split.csv 中的坐标和类别，默认种子 42。训练和测试中心互斥，相邻 11 × 11 窗口可能共享大量像素。此结果不宜直接与原始固定划分的成绩比较。
+
+每组运行两个阶段，各跑满 --epochs 指定的轮数。例如 --epochs 50 表示先选轮 50 轮，再正式训练 50 轮。
+
+1. 在训练集内再分出 1,202 个验证中心，用 10,821 个中心训练。以验证 OA 最高的轮次为 best_epoch，同分选验证 loss 更低的轮次，再同分选更早的轮次。验证日志见 selection/metrics.csv。
+2. 重置模型，用完整的 12,023 个中心训练。每轮记录测试指标，测试集不参与选轮。两个阶段各自用本阶段训练中心拟合归一化参数。best.pt 保存正式训练到选定轮次的权重，last.pt 保存最后一轮权重。选定轮次不会保证测试 OA 最高。
 
 ```python
 # 依次训练六组，每组独立训练 100 轮
@@ -27,8 +36,8 @@
 
 消融结果默认保存在 /kaggle/working/ablations/时间戳/，本地为 ablations/时间戳/。可用 --output 更改父目录。
 
-- summary.csv 每完成一组追加一行，包含最后一轮指标与性能统计。curves.png 展示 OA、AA、计算量和吞吐量。可用 `python plot_results.py 路径/summary.csv` 重新绘制。
-- 每组子目录保留 metrics.csv、config.json、last.pt、confusion_matrix.csv、comparisons/ 和最后一轮 predictions.csv。坐标从 0 开始，类别从 1 开始。
+- summary.csv 每完成一组追加一行，包含 best_epoch、选轮阶段的 val_OA 和 val_loss、正式训练选定轮次的测试指标与性能统计。curves.png 展示 OA、AA、计算量和吞吐量。可用 `python plot_results.py 路径/summary.csv` 重新绘制。
+- 每组子目录下的 metrics.csv 保存完整正式训练记录。confusion_matrix.csv、comparisons/、predictions.csv 和性能测量都对应 best.pt。坐标从 0 开始，类别从 1 开始。
 - 全套运行时 A1–A5 子目录另有 vs_A0.csv。only_A0_correct 表示 A0 正确而该组错误。各组分别训练，预测差异只能用于筛选候选样本，不能单凭这一点断定某个 token 被误剪。单组运行时不跨目录匹配 A0。
 - MFLOPs 按单个窗口估算卷积、线性投影、注意力矩阵乘法和查询打分，每次乘加算两次浮点运算。忽略归一化、激活、排序、索引及内存访问。
 - 在同一设备上预热 10 批，重复 5 轮、每轮 20 批，取每批平均耗时的中位数。仅测前向推理，输入已在设备上。batch_ms 为整批毫秒数，samples_per_s 为每秒样本数。peak_gpu_MiB 为推理期间 PyTorch 分配显存峰值，含模型与输入，CPU 留空。
